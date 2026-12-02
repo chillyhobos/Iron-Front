@@ -60,6 +60,15 @@ interface Profile {
   blockCaptures: boolean;
   /** Save the commander power for a turn when most of the army can fight (or many units are hurt). */
   timePower: boolean;
+  /**
+   * Advance as a front line: stepping into enemy fire more than frontLead tiles ahead of the
+   * army's front costs frontLine × (the value of that much ground), so the unit waits for the
+   * pack. 0 = off.
+   */
+  frontLine: number;
+  frontLead: number;
+  /** Share of its usual caution kept when pushing late in a game (or near the unit cap). */
+  pushCaution: number;
 }
 
 export const PROFILES: Record<Difficulty, Profile> = {
@@ -67,16 +76,19 @@ export const PROFILES: Record<Difficulty, Profile> = {
     step: 90, risk: 0.1, cover: 0, noise: 2500, counterCare: 0.3, killBonus: 0,
     defendCaptures: false, retreat: false, counterPick: false, pressAdvantage: false, thrift: 1,
     budgetBuild: false, siege: false, focusFire: false, guardRanged: false, groupUp: false, blockCaptures: false, timePower: false,
+    frontLine: 0, frontLead: 2, pushCaution: 0.15,
   },
   medium: {
     step: 110, risk: 0.3, cover: 30, noise: 1000, counterCare: 0.7, killBonus: 0.2,
     defendCaptures: true, retreat: false, counterPick: true, pressAdvantage: true, thrift: 1,
     budgetBuild: false, siege: true, focusFire: false, guardRanged: false, groupUp: false, blockCaptures: false, timePower: false,
+    frontLine: 0, frontLead: 2, pushCaution: 0.15,
   },
   hard: {
     step: 140, risk: 0.4, cover: 60, noise: 0, counterCare: 1.1, killBonus: 0.5,
     defendCaptures: true, retreat: true, counterPick: true, pressAdvantage: true, thrift: 0.6,
     budgetBuild: false, siege: true, focusFire: true, guardRanged: true, groupUp: true, blockCaptures: true, timePower: true,
+    frontLine: 0.6, frontLead: 3, pushCaution: 0.5,
   },
 };
 
@@ -222,7 +234,8 @@ function bestOrderFor(s: GameState, u: Unit, ctx: Context): Scored {
   const ranged = unitMaxRange(s, u) > 1;
   // Engineers with a bridge to build or blow up press on despite danger: that's their whole job.
   const step = (ctx.ahead || ctx.pushing ? p.step * 1.3 : p.step) * (goal === 'bridge' || goal === 'demolish' || goal === 'repair' ? 2.5 : 1);
-  const riskFactor = ctx.pushing ? p.risk * 0.15 : ctx.ahead ? p.risk * 0.5 : p.risk;
+  // (Pushing late in a game takes much more risk: pushCaution says how much caution is kept.)
+  const riskFactor = ctx.pushing ? p.risk * p.pushCaution : ctx.ahead ? p.risk * 0.5 : p.risk;
 
   let best: Scored = { score: -Infinity, action: { type: 'act', unitId: u.id, to: { x: u.x, y: u.y }, command: { kind: 'wait' } } };
   const consider = (score: number, action: Action) => {
@@ -271,6 +284,13 @@ function bestOrderFor(s: GameState, u: Unit, ctx: Context): Scored {
       riskMul *= friends >= 3 ? 0.75 : friends === 0 ? 1.6 : 1;
     }
     base -= risk * riskMul;
+    // Advance as a front line: stepping into enemy fire well ahead of the army's front costs
+    // what the extra ground was worth, so the unit waits at the edge for the others to catch up.
+    // (Not for Engineers on a bridge job, or units heading home to repair or resupply.)
+    if (p.frontLine && ctx.front !== null && !['bridge', 'demolish', 'repair', 'home', 'supply'].includes(goal)) {
+      const ahead = ctx.front - p.frontLead - ctx.enemyDistance(x, y);
+      if (ahead > 0 && ctx.threatAt(k, u.type) > 0) base -= ahead * p.step * p.frontLine;
+    }
     // ...and stand on our buildings that an enemy capturer could reach next turn: it can't capture under us.
     if (p.blockCaptures && TERRAIN[tile.terrain].property && tile.owner !== null && areAllies(s, tile.owner, u.owner) && ctx.capturerCanReach(k)) {
       base += tile.terrain === 'hq' ? 6000 : 1200 + FACTORY_BLOCK;
@@ -621,6 +641,19 @@ class Context {
   /** Enemy units this player can see (all of them when fog is off) — the AI never peeks through fog. */
   readonly enemies: Unit[];
 
+  /**
+   * The army's front line, as a distance (in tiles) to the nearest visible enemy: where its
+   * leading third of fighting units stands. Null with no enemies in sight or a tiny army.
+   */
+  readonly front: number | null;
+
+  /** Tiles from (x, y) to the nearest visible enemy. */
+  enemyDistance(x: number, y: number): number {
+    let best = Infinity;
+    for (const e of this.enemies) best = Math.min(best, Math.abs(e.x - x) + Math.abs(e.y - y));
+    return best;
+  }
+
   /** How many of our other units stand within 3 tiles of (x, y) (moving as a group). */
   friendsNear(x: number, y: number, except: number): number {
     return this.s.units.filter(o => o.owner === this.pid && o.id !== except && Math.abs(o.x - x) + Math.abs(o.y - y) <= 3).length;
@@ -668,6 +701,11 @@ class Context {
     // Break stalemates: an army at the unit cap can't grow any more (big team games), and
     // a long game needs finishing. Either way, stop holding the line and go for their buildings.
     this.pushing = allUnitsOf(s, pid).length >= MAX_UNITS - 5 || s.day >= (s.players.length > 4 ? PUSH_DAY_BIG : PUSH_DAY);
+
+    // The front line: how close the leading third of our fighting units are to the enemy.
+    const fighters = s.units.filter(u => u.owner === pid && !UNITS[u.type].transport && UNIT_ORDER.some(t => DAMAGE[u.type][t] > 0));
+    const gaps = this.enemies.length ? fighters.map(u => this.enemyDistance(u.x, u.y)).sort((a, b) => a - b) : [];
+    this.front = profile.frontLine && gaps.length >= 3 ? gaps[Math.floor(gaps.length / 3)] : null;
   }
 
   // ---- transport planning
