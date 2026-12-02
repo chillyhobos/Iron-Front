@@ -63,6 +63,8 @@ select, input {
 .range-key .key.danger { background: rgba(255, 64, 64, 0.5); }
 .range-key .key.now { border: 2px solid #ff2a2a; }
 
+.random-row { justify-content: flex-end; gap: 6px; margin-bottom: 4px; }
+
 .map-preview { display: flex; justify-content: flex-end; margin: -2px 0 2px; }
 .map-preview canvas {
   display: block; width: auto; height: auto; max-width: 160px; max-height: 120px;

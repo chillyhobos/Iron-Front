@@ -1,9 +1,10 @@
 import Phaser from 'phaser';
 import './style.css';
 import { DEFAULT_FACTIONS, PLAYER_COLORS } from './core/data';
-import { createGame, mapMode, MODES, slotsFor, type MapMode, type PlayerSetup } from './core/maps';
+import { createGame, mapMode, MODES, slotsFor, type MapDef, type MapMode, type PlayerSetup } from './core/maps';
+import { generateMap, type MapSize } from './core/mapGen';
 import { MapEditor } from './editor/editor';
-import { allMaps, isBuiltin } from './ui/mapStore';
+import { allMaps, isBuiltin, saveCustomMap } from './ui/mapStore';
 import { GameScene, TILE } from './game/GameScene';
 import { sound } from './game/sound';
 import { cssColor, escapeHtml, Hud } from './ui/hud';
@@ -74,7 +75,30 @@ modeSelect.innerHTML = (Object.keys(MODES) as MapMode[])
 const currentMode = () => modeSelect.value as MapMode;
 
 let maps = allMaps().filter(m => mapMode(m) === currentMode());
-const selectedMap = () => maps.find(m => m.id === mapSelect.value) ?? maps[0];
+
+// Random maps: generated fair maps (core/mapGen.ts). The roll follows the mode and player
+// count (2 players: a 1v1 map; 3–4: four corners; 3 vs 3), the size and the sea option.
+const RANDOM_ID = '__random__';
+const randomSize = $<HTMLSelectElement>('random-size');
+/** Land only, Air (an airfield each) or Sea & air (a coast, a port and an airfield each). */
+const randomExtras = $<HTMLSelectElement>('random-extras');
+const newSeed = () => Math.floor(Math.random() * 1e9);
+let randomSeed = newSeed();
+let randomMap: MapDef | null = null;
+const isRandom = () => mapSelect.value === RANDOM_ID;
+function rollRandomMap() {
+  const players = currentMode() === '3v3' ? 6 : Number(countSelect.value) === 2 ? 2 : 4;
+  const extras = randomExtras.value;
+  randomMap = generateMap({ seed: randomSeed, size: randomSize.value as MapSize, players, air: extras !== 'land', sea: extras === 'sea' });
+}
+
+const selectedMap = (): MapDef => {
+  if (isRandom()) {
+    if (!randomMap) rollRandomMap();
+    return randomMap!;
+  }
+  return maps.find(m => m.id === mapSelect.value) ?? maps[0];
+};
 
 function renderMapOptions(selectId?: string) {
   // Picking a specific map (e.g. "Save & play" from the editor) switches to its mode.
@@ -87,8 +111,11 @@ function renderMapOptions(selectId?: string) {
     const tag = isBuiltin(m.id) ? '' : ' · custom';
     const players = mapMode(m) === '3v3' ? '3 vs 3' : `up to ${m.maxPlayers}P`;
     return `<option value="${escapeHtml(m.id)}">${escapeHtml(m.name)} (${size}, ${players}${tag})</option>`;
-  }).join('') || '<option value="">No maps for this mode yet — make one in the Map editor</option>';
-  if (maps.some(m => m.id === prev)) mapSelect.value = prev;
+  }).join('') + `<option value="${RANDOM_ID}">🎲 Random map (fair, new every roll)</option>`;
+  if (maps.some(m => m.id === prev) || prev === RANDOM_ID) mapSelect.value = prev;
+  else mapSelect.value = maps[0]?.id ?? RANDOM_ID;
+  if (isRandom()) rollRandomMap(); // (the mode may have changed: 3 vs 3 needs its own layout)
+  $('random-row').classList.toggle('hidden', !isRandom());
 
   const is3v3 = currentMode() === '3v3';
   $('count-row').classList.toggle('hidden', is3v3);
@@ -105,7 +132,8 @@ renderMapOptions();
 function renderCountOptions() {
   const map = selectedMap();
   if (!map) return;
-  const counts = Object.keys(map.slotsByPlayerCount).map(Number).sort();
+  // A random map is rolled for whatever count is picked (standard mode: 2–4 players).
+  const counts = isRandom() && currentMode() === 'standard' ? [2, 3, 4] : Object.keys(map.slotsByPlayerCount).map(Number).sort();
   const prev = Number(countSelect.value) || counts[counts.length - 1];
   countSelect.innerHTML = counts.map(c => `<option value="${c}">${c}</option>`).join('');
   countSelect.value = String(counts.includes(prev) ? prev : counts[counts.length - 1]);
@@ -216,12 +244,36 @@ rows.addEventListener('input', e => {
 });
 
 modeSelect.onchange = () => { showSetupError(null); renderMapOptions(); renderCountOptions(); renderRows(); };
-mapSelect.onchange = () => { renderCountOptions(); renderRows(); };
-countSelect.onchange = () => renderRows();
+mapSelect.onchange = () => {
+  if (isRandom()) rollRandomMap();
+  $('random-row').classList.toggle('hidden', !isRandom());
+  renderCountOptions();
+  if (isRandom()) rollRandomMap(); // (now for the player count just settled)
+  renderRows();
+};
+countSelect.onchange = () => {
+  if (isRandom()) rollRandomMap(); // 2 players get a 1v1 layout, 3–4 four corners
+  renderRows();
+};
+randomSize.onchange = randomExtras.onchange = () => { rollRandomMap(); renderRows(); };
+$('random-reroll').onclick = () => { randomSeed = newSeed(); rollRandomMap(); renderRows(); };
+$('random-keep').onclick = () => {
+  showSetupError(null);
+  const id = `custom-${Date.now().toString(36)}`;
+  const error = saveCustomMap({ ...selectedMap(), id });
+  if (error) return showSetupError(error);
+  renderMapOptions(id);
+  renderCountOptions();
+  renderRows();
+};
 document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach(b => {
   b.onclick = () => {
     showSetupError(null);
     if (b.dataset.preset === '2v2') {
+      if (isRandom()) {
+        countSelect.value = '4';
+        rollRandomMap(); // a four-corner layout for 4 players
+      }
       if (selectedMap().maxPlayers < 4) return showSetupError(`${selectedMap().name} only supports ${selectedMap().maxPlayers} players.`);
       countSelect.value = '4';
       renderRows([1, 2, 1, 2]); // diagonal allies, turns alternate between teams

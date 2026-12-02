@@ -57,6 +57,7 @@ The dev server checks for file changes on a short timer (`vite.config.ts`), beca
 ## How to play (hot-seat)
 
 - **Choosing a map:** a small preview under the **Map** picker shows the chosen map: terrain, each army's starting buildings in its color (for the player count you picked; unused armies' buildings show as neutral grey), HQs with a white dot and factories, ports and airfields with a dark center. It stays small (about 160×120 at most, less on phones).
+- **Random map:** pick **🎲 Random map** at the end of the Map list for a freshly generated, fair map. It's drawn in one part and mirrored, so every army gets exactly the same ground: 2 players get a 1v1 map (rotated half a turn), 3–4 players a four-corner map, and 3 vs 3 mode a west-vs-east map. Each roll is checked before you see it (every army has the same buildings, tanks and infantry can reach every building from every army's factories, and bases aren't too close), and redrawn if it fails. Choose **Small/Medium/Large** and **Land only**, **Air** (an airfield per army, no sea) or **Sea & air** (a coast with a port and an airfield per army), press **🎲 New map** to roll again, and **Keep** to save one you like to your maps (you can then open it in the Map editor or play it online like any custom map).
 - **Build:** click one of your factories (ground units), ports (ships) or airfields (aircraft) to buy units. New units can act next turn.
 - **Move:** click a unit; blue tiles are where it can go and red outlines are enemies it can reach. Click a tile, then pick **Attack**, **Capture** or **Wait**.
 - **Units still waiting for orders** give a small hop every second or so, in a wave across the board, so none get forgotten. They settle while you're giving an order, and units that are done for the turn are greyed out. It's off if your device is set to reduce motion, and it costs almost nothing (a few microseconds a frame, even with 50 units).
@@ -447,6 +448,7 @@ None of the difficulties get extra money or other bonuses. In simulated 1v1 game
 | `src/data/maps.json` | Maps as full grids, with a terrain grid and an owner grid (see the top of `maps.ts`) |
 | `src/core/data.ts` | Loads the JSON above and gives it types |
 | `src/core/maps.ts` | Turns a map into a new game |
+| `src/core/mapGen.ts` | Random fair maps: draws one part of the map (river, bases, neutral buildings, roads, scenery), mirrors it, and checks each roll |
 | `src/ui/mapPreview.ts` | The setup screen's small map preview (a 2D canvas, one square per tile) |
 | `src/ui/saves.ts` | Autosave, save files, and checks that a save file is valid |
 | `src/core/rules.ts` | Rules engine: movement, combat, capture, turns. No graphics. |

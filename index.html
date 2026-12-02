@@ -42,6 +42,20 @@
           <select id="map-select"></select>
         </label>
         <div class="map-preview"><canvas id="map-preview" role="img"></canvas></div>
+        <div class="row random-row hidden" id="random-row">
+          <select id="random-size" aria-label="Random map size">
+            <option value="small">Small</option>
+            <option value="medium" selected>Medium</option>
+            <option value="large">Large</option>
+          </select>
+          <select id="random-extras" aria-label="Air and sea on the random map">
+            <option value="land">Land only</option>
+            <option value="air">Air</option>
+            <option value="sea">Sea &amp; air</option>
+          </select>
+          <button type="button" id="random-reroll" title="Roll a different map">🎲 New map</button>
+          <button type="button" id="random-keep" title="Save this map to your maps (you can edit it in the Map editor)">Keep</button>
+        </div>
         <label class="row">Units
           <select id="unitset-select"></select>
         </label>
