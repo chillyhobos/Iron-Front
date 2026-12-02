@@ -432,11 +432,11 @@ On the setup screen, set any player to **CPU · Easy / Medium / Hard**. You can 
 | --- | --- |
 | **Easy** | Sloppy, random choices. Ignores danger and counterattacks, never retreats, buys random units. |
 | **Medium** | Solid basics with some randomness. Counter-picks units and defends its buildings, but doesn't retreat damaged units. |
-| **Hard** | No randomness. Careful with risk, focuses fire to finish units, retreats to repair, saves up for stronger units instead of cheap swarms, and pushes for the HQ once it's ahead. |
+| **Hard** | No randomness, and more tactical. It plans kills (a unit softens a target that another of its units can finish the same turn, and the cheapest unit that can finish one does), keeps its artillery, rockets, mortars and snipers well out of reach, moves in groups instead of trickling in one by one, parks a unit on any of its buildings an enemy capturer could reach next turn, and saves its commander power for a turn when most of its army can fight (or a heal is badly needed). It also retreats to repair, saves up for stronger units instead of cheap swarms, and pushes for the HQ once it's ahead. |
 
 **Long games:** from day 30 (day 20 in 3 vs 3), or once a CPU is near the 50-unit cap, it stops holding the line. It sends its army at enemy buildings and its capturers at enemy HQs, accepts much more risk, stops blowing up bridges it might need, and stops pulling damaged units back to repair. "Ahead" is judged team against team. Medium CPUs also press home a clear advantage, like Hard. In CPU-only 3 vs 3 games, most matches now reach a decisive state, but some still run long. Finishing 3 vs 3 matches is on hold for now.
 
-None of the difficulties get extra money or other bonuses. In simulated 1v1 games, each tier beat the one below about 75–80% of the time. To retune them, edit `PROFILES` at the top of `src/core/ai.ts`.
+None of the difficulties get extra money or other bonuses. In simulated 1v1 games, each tier beat the one below about 75–80% of the time. The upgraded Hard beat the previous Hard 28–20 over 48 games (both sides and turn orders swapped, on Four Bridges, Crossroads and ten random 1v1 maps), and 10–6 with fog of war on. Two ideas that sounded good measured worse and were left out: splitting money across all factories (it bought several cheap units instead of the strong one it needed), and random tie-breaking between equally good moves (always taking the first keeps the army moving as one). To retune them, edit `PROFILES` at the top of `src/core/ai.ts`.
 
 ## Code layout
 

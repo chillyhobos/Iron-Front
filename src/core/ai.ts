@@ -8,7 +8,7 @@
 //   2. When no units are left to move, spend money at free factories.
 
 import {
-  BLOCKED, CAPTURE_POINTS, capturesTerrain, carries, DAMAGE, familyOf, MAX_UNITS, maxHpOf, supplyClassOf, TERRAIN, UNIT_ORDER, UNITS,
+  BLOCKED, CAPTURE_POINTS, capturesTerrain, carries, DAMAGE, familyOf, firesOnlyStill, MAX_UNITS, maxHpOf, supplyClassOf, TERRAIN, UNIT_ORDER, UNITS,
   type MoveType, type SupplyClass, type UnitType,
 } from './data';
 import {
@@ -18,7 +18,7 @@ import {
   forecast, outOfAmmo, posKey, reachable, targetsFrom, teamOf, threatTiles, tileAt, unitAt, unitMaxRange, visibleTiles, canSee,
 } from './rules';
 import type { Action, Difficulty, GameState, Pos, Unit } from './state';
-import { bonus, canUsePower, captureBonus, unitCost } from './commanders';
+import { bonus, canUsePower, captureBonus, commanderOf, unitCost } from './commanders';
 
 // ---------------------------------------------------------------- difficulty profiles
 // Tuning knobs per difficulty — raise/lower to change each AI's personality.
@@ -50,23 +50,33 @@ interface Profile {
   budgetBuild: boolean;
   /** When ahead, send combat units at enemy buildings/HQ to close the game out. */
   siege: boolean;
+  /** Plan kills: soften a target for another unit to finish this turn, and finish with the cheapest unit that can. */
+  focusFire: boolean;
+  /** Keep artillery-type units (and other fragile ranged ones) well out of reach. */
+  guardRanged: boolean;
+  /** Move as a group: danger counts for more alone, for less with friends close by. */
+  groupUp: boolean;
+  /** Park a unit on our building when an enemy capturer could reach it next turn (it can't capture under us). */
+  blockCaptures: boolean;
+  /** Save the commander power for a turn when most of the army can fight (or many units are hurt). */
+  timePower: boolean;
 }
 
 export const PROFILES: Record<Difficulty, Profile> = {
   easy: {
     step: 90, risk: 0.1, cover: 0, noise: 2500, counterCare: 0.3, killBonus: 0,
     defendCaptures: false, retreat: false, counterPick: false, pressAdvantage: false, thrift: 1,
-    budgetBuild: false, siege: false,
+    budgetBuild: false, siege: false, focusFire: false, guardRanged: false, groupUp: false, blockCaptures: false, timePower: false,
   },
   medium: {
     step: 110, risk: 0.3, cover: 30, noise: 1000, counterCare: 0.7, killBonus: 0.2,
     defendCaptures: true, retreat: false, counterPick: true, pressAdvantage: true, thrift: 1,
-    budgetBuild: false, siege: true,
+    budgetBuild: false, siege: true, focusFire: false, guardRanged: false, groupUp: false, blockCaptures: false, timePower: false,
   },
   hard: {
     step: 140, risk: 0.4, cover: 60, noise: 0, counterCare: 1.1, killBonus: 0.5,
     defendCaptures: true, retreat: true, counterPick: true, pressAdvantage: true, thrift: 0.6,
-    budgetBuild: false, siege: true,
+    budgetBuild: false, siege: true, focusFire: true, guardRanged: true, groupUp: true, blockCaptures: true, timePower: true,
   },
 };
 
@@ -91,9 +101,11 @@ interface BridgePlan { build: Map<number, number>; demolish: Set<number>; repair
 
 export function nextAiAction(s: GameState, rng: () => number = Math.random): Action {
   const me = currentPlayer(s);
-  // Fire the commander power as soon as it's charged, before moving anything.
-  if (canUsePower(s, me.id)) return { type: 'power' };
-  const ctx = new Context(s, me.id, PROFILES[me.difficulty] ?? PROFILES.medium, rng);
+  const profile = PROFILES[me.difficulty] ?? PROFILES.medium;
+  // Fire the commander power before moving anything: as soon as it's charged, or (smarter
+  // CPUs) at the start of a turn when it's worth it. A turn that isn't worth it waits for the next.
+  if (canUsePower(s, me.id) && (!profile.timePower || powerWorthIt(s, me.id))) return { type: 'power' };
+  const ctx = new Context(s, me.id, profile, rng);
 
   let best: Scored | null = null;
   // Units parked on our own factories/ports/airfields move first, so those tiles
@@ -114,6 +126,27 @@ export function nextAiAction(s: GameState, rng: () => number = Math.random): Act
   if (best) return best.action;
 
   return chooseBuild(s, me.id, ctx) ?? { type: 'endTurn' };
+}
+
+/**
+ * Is now a good moment for the commander power? Only at the start of a turn (before any
+ * unit has moved): when at least 2 units and 40% of the armed army have an enemy in reach,
+ * or when a third of the army is hurt and the power heals.
+ */
+function powerWorthIt(s: GameState, pid: number): boolean {
+  const mine = s.units.filter(u => u.owner === pid);
+  if (mine.some(u => u.acted)) return false;
+  const team = teamOf(s, pid);
+  const vision = visibleTiles(s, team);
+  const enemies = s.units.filter(u => !areAllies(s, u.owner, pid) && canSee(s, vision, team, u));
+  const armed = mine.filter(u => UNIT_ORDER.some(t => DAMAGE[u.type][t] > 0));
+  const engaged = armed.filter(u => {
+    const danger = threatTiles(s, u).danger;
+    return enemies.some(e => danger.has(posKey(e.x, e.y)) && DAMAGE[u.type][e.type] > 0);
+  }).length;
+  const hurt = mine.filter(u => u.hp <= maxHpOf(u.type) * 0.6).length;
+  const heals = !!commanderOf(s, pid)?.power.heal;
+  return (engaged >= 2 && engaged >= armed.length * 0.4) || (heals && hurt >= Math.max(2, mine.length / 3));
 }
 
 /** The current player's bridge plan, as tile positions (for tests and debugging). */
@@ -230,7 +263,18 @@ function bestOrderFor(s: GameState, u: Unit, ctx: Context): Scored {
     const risk = dugIn
       ? Math.min(1, (ctx.threatAt(k, u.type) / 100) * def.coverDamage! * riskFactor) * value
       : Math.min(1, (ctx.threatAt(k, u.type) / 100) * riskFactor) * value * (1 - stars * 0.08);
-    base -= risk;
+    // Smarter CPUs: fragile ranged units keep well clear, and nobody wanders into danger alone.
+    let riskMul = 1;
+    if (p.guardRanged && (indirect || firesOnlyStill(u.type) || u.type === 'sniper')) riskMul *= 2.2;
+    if (p.groupUp) {
+      const friends = ctx.friendsNear(x, y, u.id);
+      riskMul *= friends >= 3 ? 0.75 : friends === 0 ? 1.6 : 1;
+    }
+    base -= risk * riskMul;
+    // ...and stand on our buildings that an enemy capturer could reach next turn: it can't capture under us.
+    if (p.blockCaptures && TERRAIN[tile.terrain].property && tile.owner !== null && areAllies(s, tile.owner, u.owner) && ctx.capturerCanReach(k)) {
+      base += tile.terrain === 'hq' ? 6000 : 1200 + FACTORY_BLOCK;
+    }
     // Whoever is on a bridge when it falls dies: don't stop on one the enemy can bring down next turn.
     if (cls === 'ground' && ctx.bridgeMayFall(x, y)) base -= value;
     const supplyHere = tile.owner === u.owner && !!TERRAIN[tile.terrain].supplies?.includes(cls);
@@ -283,6 +327,11 @@ function bestOrderFor(s: GameState, u: Unit, ctx: Context): Scored {
       const kills = f.deal >= t.hp;
       let score = base + (f.deal / 100) * tCost - (f.take / 100) * def.cost * p.counterCare;
       if (kills) score += p.killBonus * tCost + 1000;
+      if (p.focusFire) {
+        // Finish with the cheapest unit that can; soften a target another of ours can finish this turn.
+        if (kills) score -= def.cost * 0.05;
+        else if (ctx.followUp(t, u) >= t.hp - f.deal) score += 0.5 * p.killBonus * tCost + 500;
+      }
       // Stop enemies capturing our (or our allies') buildings.
       const under = tileAt(s, t.x, t.y);
       if (p.defendCaptures && under.capture < CAPTURE_POINTS && under.owner !== null && areAllies(s, under.owner, u.owner)) {
@@ -556,7 +605,7 @@ function bestCounterPick(
 
 class Context {
   private fields = new Map<string, number[]>();
-  private enemyThreats: Array<{ type: UnitType; hp: number; danger: Set<string> }>;
+  private enemyThreats: Array<{ type: UnitType; hp: number; danger: Set<string>; move: Set<string>; captures: boolean }>;
   readonly hasCaptureGoals: boolean;
   private readonly captureGoalsFor: (type: UnitType) => boolean;
 
@@ -572,11 +621,38 @@ class Context {
   /** Enemy units this player can see (all of them when fog is off) — the AI never peeks through fog. */
   readonly enemies: Unit[];
 
+  /** How many of our other units stand within 3 tiles of (x, y) (moving as a group). */
+  friendsNear(x: number, y: number, except: number): number {
+    return this.s.units.filter(o => o.owner === this.pid && o.id !== except && Math.abs(o.x - x) + Math.abs(o.y - y) <= 3).length;
+  }
+
+  /** Could a visible enemy that captures move onto this tile next turn? */
+  capturerCanReach(k: string): boolean {
+    return this.enemyThreats.some(e => e.captures && e.move.has(k));
+  }
+
+  private reachCache = new Map<number, Set<string>>();
+  /** The most damage one of our other ready units could still do to this enemy this turn (move and fire). */
+  followUp(target: Unit, except: Unit): number {
+    let best = 0;
+    for (const o of this.s.units) {
+      if (o.owner !== this.pid || o.acted || o.id === except.id || DAMAGE[o.type][target.type] <= 0) continue;
+      let danger = this.reachCache.get(o.id);
+      if (!danger) this.reachCache.set(o.id, (danger = threatTiles(this.s, o).danger));
+      if (!danger.has(posKey(target.x, target.y))) continue;
+      best = Math.max(best, forecast(this.s, o, { x: o.x, y: o.y }, target).deal);
+    }
+    return best;
+  }
+
   constructor(private s: GameState, private pid: number, readonly profile: Profile, readonly rng: () => number) {
     const team = teamOf(s, pid);
     const vision = visibleTiles(s, team);
     this.enemies = s.units.filter(u => !areAllies(s, u.owner, pid) && canSee(s, vision, team, u));
-    this.enemyThreats = this.enemies.map(u => ({ type: u.type, hp: u.hp, danger: threatTiles(s, u).danger }));
+    this.enemyThreats = this.enemies.map(u => {
+      const { move, danger } = threatTiles(s, u);
+      return { type: u.type, hp: u.hp, danger, move, captures: UNITS[u.type].canCapture };
+    });
     this.hasCaptureGoals = this.goalTiles('capture').length > 0;
     this.captureGoalsFor = (type: UnitType) => !UNITS[type].captures ? this.hasCaptureGoals : this.goalTiles('capture', type).length > 0;
 
