@@ -705,7 +705,45 @@ function removeUnit(s: GameState, u: Unit, killer: number | null): GameEvent[] {
 
 // ---------------------------------------------------------------- actions
 
+/** Apply an action and, under fog, update what each CPU team remembers seeing. */
 export function applyAction(s: GameState, a: Action): ActionResult {
+  const result = applyActionNow(s, a);
+  if (result.ok) updateIntel(s);
+  return result;
+}
+
+// ---------------------------------------------------------------- CPU memory under fog
+
+/** Days a team remembers an enemy unit after losing sight of it (CPUs may use less). */
+export const INTEL_DAYS = 3;
+
+/**
+ * Under fog, each team with a CPU on it keeps a note of the enemy units it has seen: where
+ * and when. A note goes when the unit is seen again (it's replaced), when its tile is in
+ * sight and the unit isn't there any more, or after INTEL_DAYS. Nothing here peeks through
+ * fog: a unit that died out of sight is remembered like any other.
+ */
+export function updateIntel(s: GameState) {
+  if (!s.fog) return;
+  const teams = new Set(s.players.filter(p => p.ai && p.alive).map(p => p.team));
+  if (!teams.size) return;
+  s.intel ??= {};
+  for (const team of teams) {
+    const vision = visibleTiles(s, team);
+    const seenTile = (x: number, y: number) => !vision || vision.has(y * s.width + x);
+    const notes = new Map((s.intel[team] ?? []).map(n => [n.id, n]));
+    const inSight = new Set<number>();
+    for (const u of s.units) {
+      if (s.players[u.owner].team === team || !canSee(s, vision, team, u)) continue;
+      inSight.add(u.id);
+      notes.set(u.id, { id: u.id, type: u.type, owner: u.owner, x: u.x, y: u.y, hp: u.hp, day: s.day });
+    }
+    s.intel[team] = [...notes.values()].filter(n =>
+      inSight.has(n.id) || (!seenTile(n.x, n.y) && s.day - n.day < INTEL_DAYS && s.players[n.owner].alive));
+  }
+}
+
+function applyActionNow(s: GameState, a: Action): ActionResult {
   if (s.winnerTeam !== null) return { ok: false, error: 'The game is over.' };
   const me = currentPlayer(s);
 

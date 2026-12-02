@@ -26,6 +26,7 @@ export interface MoveAnim {
  */
 export function playerView(s: GameState, pid: number): GameState {
   const view = JSON.parse(JSON.stringify(s)) as GameState;
+  delete view.intel; // what CPU teams remember stays on the server
   if (!s.fog) return view;
   const team = teamOf(s, pid);
   const vision = visibleTiles(s, team);

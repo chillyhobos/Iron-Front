@@ -6,6 +6,18 @@ import type { UnitSetData } from './unitSets';
 
 export interface Pos { x: number; y: number }
 
+/** An enemy unit a team saw, where and when (CPU memory under fog). */
+export interface Sighting {
+  id: number;
+  type: UnitType;
+  owner: number;
+  x: number;
+  y: number;
+  hp: number;
+  /** The day it was last seen. */
+  day: number;
+}
+
 export interface Tile {
   terrain: TerrainId;
   /** Owning player id, or null for neutral / non-property tiles. */
@@ -97,6 +109,11 @@ export interface GameState {
   fog?: boolean;
   /** Scarred battlefield: explosions burn forests, damage cities and crater the ground. */
   scars?: boolean;
+  /**
+   * Fog of war: what each team with a CPU on it remembers seeing, by team number. Kept on
+   * the server / in the save; players' views never include it.
+   */
+  intel?: Record<string, Sighting[]>;
   /** Custom unit stats and damage for this game (missing = Standard). Apply with applyUnitSet(). */
   unitSet?: UnitSetData;
 }

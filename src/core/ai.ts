@@ -8,7 +8,7 @@
 //   2. When no units are left to move, spend money at free factories.
 
 import {
-  BLOCKED, CAPTURE_POINTS, capturesTerrain, carries, DAMAGE, familyOf, firesOnlyStill, MAX_UNITS, maxHpOf, supplyClassOf, TERRAIN, UNIT_ORDER, UNITS,
+  BLOCKED, CAPTURE_POINTS, capturesTerrain, carries, DAMAGE, familyOf, firesOnlyStill, fullSupplies, MAX_UNITS, maxHpOf, supplyClassOf, TERRAIN, UNIT_ORDER, UNITS,
   type MoveType, type SupplyClass, type UnitType,
 } from './data';
 import {
@@ -69,6 +69,8 @@ interface Profile {
   frontLead: number;
   /** Share of its usual caution kept when pushing late in a game (or near the unit cap). */
   pushCaution: number;
+  /** Under fog, days it remembers enemy units it has lost sight of (0 = forgets at once). */
+  memory: number;
 }
 
 export const PROFILES: Record<Difficulty, Profile> = {
@@ -76,19 +78,19 @@ export const PROFILES: Record<Difficulty, Profile> = {
     step: 90, risk: 0.1, cover: 0, noise: 2500, counterCare: 0.3, killBonus: 0,
     defendCaptures: false, retreat: false, counterPick: false, pressAdvantage: false, thrift: 1,
     budgetBuild: false, siege: false, focusFire: false, guardRanged: false, groupUp: false, blockCaptures: false, timePower: false,
-    frontLine: 0, frontLead: 2, pushCaution: 0.15,
+    frontLine: 0, frontLead: 2, pushCaution: 0.15, memory: 0,
   },
   medium: {
     step: 110, risk: 0.3, cover: 30, noise: 1000, counterCare: 0.7, killBonus: 0.2,
     defendCaptures: true, retreat: false, counterPick: true, pressAdvantage: true, thrift: 1,
     budgetBuild: false, siege: true, focusFire: false, guardRanged: false, groupUp: false, blockCaptures: false, timePower: false,
-    frontLine: 0, frontLead: 2, pushCaution: 0.15,
+    frontLine: 0, frontLead: 2, pushCaution: 0.15, memory: 2,
   },
   hard: {
     step: 140, risk: 0.4, cover: 60, noise: 0, counterCare: 1.1, killBonus: 0.5,
     defendCaptures: true, retreat: true, counterPick: true, pressAdvantage: true, thrift: 0.6,
     budgetBuild: false, siege: true, focusFire: true, guardRanged: true, groupUp: true, blockCaptures: true, timePower: true,
-    frontLine: 0.6, frontLead: 3, pushCaution: 0.5,
+    frontLine: 0.6, frontLead: 3, pushCaution: 0.5, memory: 3,
   },
 };
 
@@ -638,7 +640,10 @@ class Context {
   /** True when it's time to attack whatever the odds: near the unit cap, or a long game. */
   readonly pushing: boolean;
 
-  /** Enemy units this player can see (all of them when fog is off) — the AI never peeks through fog. */
+  /**
+   * Enemy units this player can see (all of them when fog is off), plus under fog the ones
+   * it remembers seeing recently, where it last saw them. It never peeks through fog.
+   */
   readonly enemies: Unit[];
 
   /**
@@ -681,7 +686,12 @@ class Context {
   constructor(private s: GameState, private pid: number, readonly profile: Profile, readonly rng: () => number) {
     const team = teamOf(s, pid);
     const vision = visibleTiles(s, team);
-    this.enemies = s.units.filter(u => !areAllies(s, u.owner, pid) && canSee(s, vision, team, u));
+    const inSight = s.units.filter(u => !areAllies(s, u.owner, pid) && canSee(s, vision, team, u));
+    // Remembered units: treated as still where they were last seen, with full fuel and ammo.
+    const remembered = (profile.memory ? s.intel?.[team] ?? [] : [])
+      .filter(n => s.day - n.day < profile.memory && !inSight.some(v => v.id === n.id))
+      .map(n => ({ id: n.id, type: n.type, owner: n.owner, x: n.x, y: n.y, hp: n.hp, acted: false, ...fullSupplies(n.type) }) as Unit);
+    this.enemies = [...inSight, ...remembered];
     this.enemyThreats = this.enemies.map(u => {
       const { move, danger } = threatTiles(s, u);
       return { type: u.type, hp: u.hp, danger, move, captures: UNITS[u.type].canCapture };
